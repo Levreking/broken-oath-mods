@@ -1,0 +1,38 @@
+name: Build Broken Oath Plus
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build BrokenOathPlus.dll
+        shell: cmd
+        run: |
+          mkdir build\plus || exit /b 1
+          rc /nologo /fo build\plus\plus.res res\plus.rc || exit /b 1
+          cl /nologo /std:c++17 /utf-8 /O2 /MD /EHa /W3 /DNDEBUG /D_CRT_SECURE_NO_WARNINGS /Isrc /Ivendor\imgui src\bo_plus.cpp src\bo_tables.cpp src\bo_tunes.cpp src\common.cpp src\ue.cpp src\i18n.cpp vendor\imgui\imgui.cpp vendor\imgui\imgui_draw.cpp vendor\imgui\imgui_tables.cpp vendor\imgui\imgui_widgets.cpp /Fobuild\plus\ /Fdbuild\plus\ /LD /Febuild\plus\BrokenOathPlus.dll /link /NOLOGO build\plus\plus.res user32.lib || exit /b 1
+
+      - name: Package the mod folder
+        shell: pwsh
+        run: |
+          $d = "dist/BrokenOathPlus"
+          New-Item -ItemType Directory -Force $d | Out-Null
+          Copy-Item build/plus/BrokenOathPlus.dll $d
+          Copy-Item plus/mod.json $d
+          Copy-Item release/plus/README.md, release/plus/README_TR.md $d
+          Copy-Item LICENSE $d/LICENSE.txt
+          Copy-Item THIRD_PARTY_NOTICES.txt $d
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BrokenOathPlus
+          path: dist
