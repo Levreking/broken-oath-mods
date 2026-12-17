@@ -733,6 +733,206 @@ void ApplyExtra(const Factors& f) {
     if (g_at.sigils && g_x.sShatter) SetBool(g_at.sigils, g_x.sShatter, f.keepSigils, 0);
 }
 
+// ---------------------------------------------------------------------------
+// v0.7.1 - more drop levers, found in the game's own struct dump (BOMod_dump.txt) and not
+// touched by 0.7.0: the per-monster-type Rarity map (ItemRolls / ItemChance), the rupture's
+// TrashItemChanceScale and guardian/gate rolls, named-monster rolls, reward rare chances and
+// the white-to-gold conversion. A one-time "drops:" probe in the log lists their game values.
+// ---------------------------------------------------------------------------
+struct MapRef {
+    int off = -1, stride = 0, valOff = 0;
+    bool strKey = false;
+    void* valStruct = nullptr;
+    explicit operator bool() const { return off >= 0; }
+};
+MapRef ResolveMapRef(void* strct, const char* name) {
+    MapRef m;
+    auto p = strct ? ue::FindProperty(strct, name) : ue::PropInfo{};
+    if (!p || p.type != "MapProperty") return m;
+    void* key = ue::PropertySlot(p.field, 0);
+    void* val = ue::PropertySlot(p.field, 1);
+    if (!key || !val) return m;
+    auto ki = ue::DescribeProperty(key);
+    ue::SetLayout L = ue::MapLayout(key, val);
+    if (L.stride <= 8 || L.valOff <= 0) return m;
+    m.off = p.offset, m.stride = L.stride, m.valOff = L.valOff;
+    m.strKey = ki.type == "StrProperty";
+    m.valStruct = ue::PropertyStruct(val);
+    return m;
+}
+std::string MapKey(uint8_t* e, bool strKey) {
+    if (!strKey) return ue::NameFromFName(e);
+    struct {
+        const wchar_t* data;
+        int32_t num, max;
+    } s{};
+    if (!Read(e, s) || !LooksLikePtr(s.data) || s.num <= 0 || s.num > 128) return std::string();
+    std::wstring w(s.num, L'\0');
+    if (!SafeRead(s.data, &w[0], sizeof(wchar_t) * s.num)) return std::string();
+    std::string out;
+    for (wchar_t c : w)
+        if (c) out.push_back(c < 128 ? (char)c : '?');
+    return out;
+}
+
+struct DropX {
+    bool tried = false, probed = false;
+    Field trash, guardRolls, gateRolls, guardUnique, whiteShare, namedRolls, namedRares, uniqueShare, bossUnique;
+    Field rewardRare, firstClear, supportScale;  // the two rare chances are TArray<BOLevelValue>
+    MapRef rarity, dropRarity;                   // TMap<FString, BORarityScale> / TMap<FString, float>
+    int rRolls = -1, rChance = -1;
+    float lastQty = -1.f, lastRar = -1.f;
+} g_dx;
+
+void ResolveDrops() {
+    if (g_dx.tried) return;
+    g_dx.tried = true;
+    void* ss = ue::FindClass("ScriptStruct");
+    void* sc = ue::FindObject("BOScalingDef", ss);
+    if (!sc) return;
+    g_dx.trash = Path(sc, "Rift.TrashItemChanceScale");
+    g_dx.guardRolls = Path(sc, "Rift.GuardianRolls");
+    g_dx.gateRolls = Path(sc, "Rift.GateExtraRolls");
+    g_dx.guardUnique = Path(sc, "Rift.GuardianUniqueChance");
+    g_dx.whiteShare = Path(sc, "Rift.WhiteToGoldShare");
+    g_dx.namedRolls = Path(sc, "Loot.NamedRolls");
+    g_dx.namedRares = Path(sc, "Loot.NamedRares");
+    g_dx.uniqueShare = Path(sc, "Loot.RarityUniqueShare");
+    g_dx.bossUnique = Path(sc, "BossDrop.UniqueChance");
+    g_dx.rewardRare = Path(sc, "Loot.RewardRareChance");
+    g_dx.firstClear = Path(sc, "Loot.FirstClearRareChance");
+    g_dx.rarity = ResolveMapRef(sc, "Rarity");
+    g_dx.dropRarity = ResolveMapRef(sc, "DropRarityWeights");
+    if (g_dx.rarity && g_dx.rarity.valStruct) {
+        g_dx.rRolls = P(g_dx.rarity.valStruct, "ItemRolls");
+        g_dx.rChance = P(g_dx.rarity.valStruct, "ItemChance");
+    }
+    Log("drops: fields - trash %d, guardRolls %d, gateRolls %d, guardUnique %d, white %d, namedRolls %d, namedRares %d, "
+        "uniqueShare %d, bossUnique %d, rewardRare %d, firstClear %d",
+        g_dx.trash.off, g_dx.guardRolls.off, g_dx.gateRolls.off, g_dx.guardUnique.off, g_dx.whiteShare.off,
+        g_dx.namedRolls.off, g_dx.namedRares.off, g_dx.uniqueShare.off, g_dx.bossUnique.off, g_dx.rewardRare.off,
+        g_dx.firstClear.off);
+    Log("drops: Rarity map at +%d (stride %d, val +%d, rolls %d, chance %d), DropRarityWeights map at +%d (stride %d)",
+        g_dx.rarity.off, g_dx.rarity.stride, g_dx.rarity.valOff, g_dx.rRolls, g_dx.rChance, g_dx.dropRarity.off,
+        g_dx.dropRarity.stride);
+}
+
+void ProbeDrops(uint8_t* sc, uint8_t* loot) {
+    if (g_dx.probed) return;
+    g_dx.probed = true;
+    Log("drops: probe (values as the game had them) - ItemChanceScale rows %d, RarityWeights rows %d", g_chanceRows,
+        g_weightRows);
+    auto num = [&](const char* n, const Field& fl) {
+        if (fl) Log("drops:   %s = %g", n, OrigNum(sc + fl.off, fl.isInt));
+        else Log("drops:   %s - not found", n);
+    };
+    num("Rift.TrashItemChanceScale", g_dx.trash);
+    num("Rift.GuardianRolls", g_dx.guardRolls);
+    num("Rift.GateExtraRolls", g_dx.gateRolls);
+    num("Rift.GuardianUniqueChance", g_dx.guardUnique);
+    num("Rift.WhiteToGoldShare", g_dx.whiteShare);
+    num("Loot.NamedRolls", g_dx.namedRolls);
+    num("Loot.NamedRares", g_dx.namedRares);
+    num("Loot.RarityUniqueShare", g_dx.uniqueShare);
+    num("BossDrop.UniqueChance", g_dx.bossUnique);
+    {
+        int n = 0;
+        ForEachIn(loot + g_o.itemChanceScale, g_o.lvSize, [&](uint8_t* e) {
+            if (n++ < 4 || n == g_chanceRows)
+                Log("drops:   ItemChanceScale[%d] ML %d V %g", n - 1, ReadOr<int32_t>(e, -1), OrigF(reinterpret_cast<float*>(e + g_o.lvV)));
+        });
+        n = 0;
+        ForEachIn(loot + g_o.rarityWeights, g_o.rwSize, [&](uint8_t* e) {
+            if (n++ < 4 || n == g_weightRows)
+                Log("drops:   RarityWeights[%d] ML %d normal %g magic %g rare %g unique %g", n - 1, ReadOr<int32_t>(e, -1),
+                    ReadOr<float>(e + 4, -1.f), OrigF(reinterpret_cast<float*>(e + g_o.rwMagic)),
+                    OrigF(reinterpret_cast<float*>(e + g_o.rwRare)), OrigF(reinterpret_cast<float*>(e + g_o.rwUnique)));
+        });
+    }
+    if (g_dx.rarity && g_dx.rRolls >= 0 && g_dx.rChance >= 0) {
+        struct Ctx {
+            int rolls, chance, valOff;
+            bool strKey;
+        } c{g_dx.rRolls, g_dx.rChance, g_dx.rarity.valOff, g_dx.rarity.strKey};
+        int n = ue::ForEachSparseElement(
+            sc + g_dx.rarity.off, g_dx.rarity.stride,
+            [](uint8_t* e, void* u) {
+                auto* c = static_cast<Ctx*>(u);
+                uint8_t* v = e + c->valOff;
+                Log("drops:   Rarity[%s] ItemRolls %d ItemChance %g", MapKey(e, c->strKey).c_str(),
+                    (int)OrigNum(v + c->rolls, true), OrigNum(v + c->chance, false));
+            },
+            &c);
+        Log("drops:   Rarity map has %d entries", n);
+    }
+    if (g_dx.dropRarity) {
+        struct Ctx {
+            int valOff;
+            bool strKey;
+        } c{g_dx.dropRarity.valOff, g_dx.dropRarity.strKey};
+        int n = ue::ForEachSparseElement(
+            sc + g_dx.dropRarity.off, g_dx.dropRarity.stride,
+            [](uint8_t* e, void* u) {
+                auto* c = static_cast<Ctx*>(u);
+                Log("drops:   DropRarityWeights[%s] = %g", MapKey(e, c->strKey).c_str(), ReadOr<float>(e + c->valOff, -1.f));
+            },
+            &c);
+        Log("drops:   DropRarityWeights map has %d entries", n);
+    }
+}
+
+void ApplyDrops(const Factors& f) {
+    ResolveDrops();
+    uint8_t* sc = g_at.scaling;
+    uint8_t* loot = sc + g_o.loot;
+    ProbeDrops(sc, loot);
+    if (f.lootQty != g_dx.lastQty || f.lootRarity != g_dx.lastRar) {
+        g_dx.lastQty = f.lootQty, g_dx.lastRar = f.lootRarity;
+        Log("drops: applying quantity x%.2f, rarity x%.2f (ItemChanceScale rows %d, RarityWeights rows %d)", f.lootQty,
+            f.lootRarity, g_chanceRows, g_weightRows);
+    }
+    float qty = f.lootQty < 1.f ? 1.f : f.lootQty, rar = f.lootRarity < 1.f ? 1.f : f.lootRarity;
+    // Quantity: the monster-type table (chance per kill, then extra rolls once a chance would pass 1),
+    // the rupture's normal-monster scale and the guardian / gate / named roll counts.
+    if (g_dx.rarity && g_dx.rRolls >= 0 && g_dx.rChance >= 0) {
+        struct Ctx {
+            int rolls, chance, valOff;
+            float f;
+        } c{g_dx.rRolls, g_dx.rChance, g_dx.rarity.valOff, qty};
+        ue::ForEachSparseElement(
+            sc + g_dx.rarity.off, g_dx.rarity.stride,
+            [](uint8_t* e, void* u) {
+                auto* c = static_cast<Ctx*>(u);
+                uint8_t* v = e + c->valOff;
+                float oc = OrigNum(v + c->chance, false);
+                int oi = (int)OrigNum(v + c->rolls, true);
+                if (oc <= 0.f) return;
+                float want = oc * c->f;
+                float eff = want > 1.f ? (oc > 1.f ? oc : 1.f) : want;  // a chance never passes 1
+                float rollMult = want / eff;                            // what the chance could not take
+                SetNum(v + c->chance, false, eff);
+                if (oi > 0) {
+                    float r = std::round(oi * (rollMult < 1.f ? 1.f : rollMult));
+                    SetNum(v + c->rolls, true, r < (float)oi ? (float)oi : r);
+                }
+            },
+            &c);
+    }
+    ScaleField(sc, g_dx.trash, qty);
+    ScaleField(sc, g_dx.guardRolls, qty);
+    ScaleField(sc, g_dx.gateRolls, qty);
+    ScaleField(sc, g_dx.namedRolls, qty);
+    // white items turn into gold: fewer of them with a higher quantity
+    ScaleField(sc, g_dx.whiteShare, 1.f / qty);
+    // Rarity: direct rare/red chances of guardians, bosses, quest rewards and first clears
+    ScaleChance(sc, g_dx.guardUnique, rar);
+    ScaleChance(sc, g_dx.bossUnique, rar);
+    ScaleChance(sc, g_dx.uniqueShare, rar);
+    ScaleField(sc, g_dx.namedRares, rar);
+    if (g_dx.rewardRare) ScaleCurve(sc + g_dx.rewardRare.off, rar, true);
+    if (g_dx.firstClear) ScaleCurve(sc + g_dx.firstClear.off, rar, true);
+}
+
 void Apply(const Factors& f) {
     uint8_t* sc = g_at.scaling;
     uint8_t* loot = sc + g_o.loot;
@@ -783,6 +983,7 @@ void Apply(const Factors& f) {
     }
     ApplyExtra(f);
     ApplyV6(f);
+    ApplyDrops(f);
     // Gold: every gold pile in a rupture is RiftGoldScale x its amount (scaling.json). Bigger piles
     // are picked up and counted by the game itself, so its wallet audit stays right.
     if (g_o.riftGoldScale >= 0) Scale(loot + g_o.riftGoldScale, f.gold, false);

@@ -14,12 +14,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Broken Oath Mod Loader"
             VALUE "FileDescription", "Broken Oath Plus - options for offline heroes (plugin of the Broken Oath Mod Loader)"
-            VALUE "FileVersion", "0.7.0.0"
+            VALUE "FileVersion", "0.7.1.0"
             VALUE "InternalName", "BrokenOathPlus"
             VALUE "LegalCopyright", "Copyright (c) 2026 falorfrozen - MIT License"
             VALUE "OriginalFilename", "BrokenOathPlus.dll"
             VALUE "ProductName", "Broken Oath Plus"
-            VALUE "ProductVersion", "0.7.0.0"
+            VALUE "ProductVersion", "0.7.1.0"
         END
     END
     BLOCK "VarFileInfo"
