@@ -779,6 +779,11 @@ struct DropX {
     bool tried = false, probed = false;
     Field trash, guardRolls, gateRolls, guardUnique, whiteShare, namedRolls, namedRares, uniqueShare, bossUnique;
     Field rewardRare, firstClear, supportScale;  // the two rare chances are TArray<BOLevelValue>
+    // gold sources besides RiftGoldScale (all multipliers of a pile / reward)
+    Field gNamed, gLord, gWarden, gGate, gCatacomb, gGuardian, gBreakable, gStops;
+    // rune tiers (BORuneRules, offsets from its start)
+    Field tierWeight, tierFromML, tierLean;
+    bool runeProbed = false;
     MapRef rarity, dropRarity;                   // TMap<FString, BORarityScale> / TMap<FString, float>
     int rRolls = -1, rChance = -1;
     float lastQty = -1.f, lastRar = -1.f;
@@ -801,6 +806,26 @@ void ResolveDrops() {
     g_dx.bossUnique = Path(sc, "BossDrop.UniqueChance");
     g_dx.rewardRare = Path(sc, "Loot.RewardRareChance");
     g_dx.firstClear = Path(sc, "Loot.FirstClearRareChance");
+    g_dx.gNamed = Path(sc, "Loot.NamedGoldMult"), g_dx.gLord = Path(sc, "Loot.LordGoldMult113");
+    g_dx.gWarden = Path(sc, "Loot.WardenGoldMult113"), g_dx.gGate = Path(sc, "Loot.GateGoldMult113");
+    g_dx.gCatacomb = Path(sc, "Loot.CatacombGoldMult113"), g_dx.gGuardian = Path(sc, "Loot.GuardianGoldMult");
+    g_dx.gBreakable = Path(sc, "Loot.BreakableGoldScale"), g_dx.gStops = Path(sc, "Loot.StopsGoldFromRL113");
+    if (void* rr = ue::FindObject("BORuneRules", ss)) {
+        auto arr = [&](const char* n) {
+            Field f;
+            auto p = ue::FindProperty(rr, n);
+            void* in = p && p.type == "ArrayProperty" ? ue::ArrayInner(p.field) : nullptr;
+            if (!in) return f;
+            std::string t = ue::DescribeProperty(in).type;
+            if (t == "IntProperty") f.isInt = true;
+            else if (t != "FloatProperty") return f;
+            f.off = p.offset;
+            return f;
+        };
+        g_dx.tierWeight = arr("TierWeight"), g_dx.tierFromML = arr("TierFromML"), g_dx.tierLean = arr("TierLeanMult");
+        Log("drops: rune tier arrays - weight %d (int %d), fromML %d (int %d), lean %d", g_dx.tierWeight.off,
+            (int)g_dx.tierWeight.isInt, g_dx.tierFromML.off, (int)g_dx.tierFromML.isInt, g_dx.tierLean.off);
+    }
     g_dx.rarity = ResolveMapRef(sc, "Rarity");
     g_dx.dropRarity = ResolveMapRef(sc, "DropRarityWeights");
     if (g_dx.rarity && g_dx.rarity.valStruct) {
@@ -835,6 +860,15 @@ void ProbeDrops(uint8_t* sc, uint8_t* loot) {
     num("Loot.NamedRares", g_dx.namedRares);
     num("Loot.RarityUniqueShare", g_dx.uniqueShare);
     num("BossDrop.UniqueChance", g_dx.bossUnique);
+    num("Loot.NamedGoldMult", g_dx.gNamed);
+    num("Loot.LordGoldMult113", g_dx.gLord);
+    num("Loot.WardenGoldMult113", g_dx.gWarden);
+    num("Loot.GateGoldMult113", g_dx.gGate);
+    num("Loot.CatacombGoldMult113", g_dx.gCatacomb);
+    num("Loot.GuardianGoldMult", g_dx.gGuardian);
+    num("Loot.BreakableGoldScale", g_dx.gBreakable);
+    num("Loot.StopsGoldFromRL113", g_dx.gStops);
+    if (g_o.riftGoldScale >= 0) Log("drops:   Loot.RiftGoldScale = %g", OrigF(reinterpret_cast<float*>(loot + g_o.riftGoldScale)));
     {
         int n = 0;
         ForEachIn(loot + g_o.itemChanceScale, g_o.lvSize, [&](uint8_t* e) {
@@ -891,7 +925,8 @@ void ApplyDrops(const Factors& f) {
         Log("drops: applying quantity x%.2f, rarity x%.2f (ItemChanceScale rows %d, RarityWeights rows %d)", f.lootQty,
             f.lootRarity, g_chanceRows, g_weightRows);
     }
-    float qty = f.lootQty < 1.f ? 1.f : f.lootQty, rar = f.lootRarity < 1.f ? 1.f : f.lootRarity;
+    float qty = f.lootQty < 1.f ? 1.f : f.lootQty, rar = Clampf(f.lootRarity, 1.f, 100.f), uniq = rar * rar;
+    float gold = Clampf(f.gold, 1.f, 100.f);
     // Quantity: the monster-type table (chance per kill, then extra rolls once a chance would pass 1),
     // the rupture's normal-monster scale and the guardian / gate / named roll counts.
     if (g_dx.rarity && g_dx.rRolls >= 0 && g_dx.rChance >= 0) {
@@ -925,12 +960,55 @@ void ApplyDrops(const Factors& f) {
     // white items turn into gold: fewer of them with a higher quantity
     ScaleField(sc, g_dx.whiteShare, 1.f / qty);
     // Rarity: direct rare/red chances of guardians, bosses, quest rewards and first clears
-    ScaleChance(sc, g_dx.guardUnique, rar);
-    ScaleChance(sc, g_dx.bossUnique, rar);
-    ScaleChance(sc, g_dx.uniqueShare, rar);
+    ScaleChance(sc, g_dx.guardUnique, uniq);
+    ScaleChance(sc, g_dx.bossUnique, uniq);
+    ScaleChance(sc, g_dx.uniqueShare, uniq);
     ScaleField(sc, g_dx.namedRares, rar);
     if (g_dx.rewardRare) ScaleCurve(sc + g_dx.rewardRare.off, rar, true);
     if (g_dx.firstClear) ScaleCurve(sc + g_dx.firstClear.off, rar, true);
+    // Gold: the other pile / reward multipliers follow the Gold setting (RiftGoldScale is done in Apply)
+    for (const Field* fl : {&g_dx.gNamed, &g_dx.gLord, &g_dx.gWarden, &g_dx.gGate, &g_dx.gCatacomb, &g_dx.gGuardian,
+                            &g_dx.gBreakable})
+        ScaleField(sc, *fl, gold);
+    // Rune tiers: the item level each tier starts at comes down by the factor and the weight of
+    // higher tiers rises (top tier x factor, lowest x1, in between by position).
+    if (g_at.runes) {
+        uint8_t* r = g_at.runes;
+        if (!g_dx.runeProbed) {
+            g_dx.runeProbed = true;
+            for (auto nf : {std::make_pair("TierFromML", &g_dx.tierFromML), std::make_pair("TierWeight", &g_dx.tierWeight),
+                            std::make_pair("TierLeanMult", &g_dx.tierLean)}) {
+                if (!*nf.second) {
+                    Log("drops:   rune %s - not found", nf.first);
+                    continue;
+                }
+                std::string line;
+                int n = 0;
+                bool isInt = nf.second->isInt;
+                ForEachIn(r + nf.second->off, 4, [&](uint8_t* e) {
+                    char b[32];
+                    snprintf(b, sizeof(b), " %g", OrigNum(e, isInt));
+                    if (n++ < 16) line += b;
+                });
+                Log("drops:   rune %s (%d):%s", nf.first, n, line.c_str());
+            }
+            Log("drops:   rune TierLeanFromRL %d ToRL %d", ReadOr<int32_t>(r + 0x138, -1), ReadOr<int32_t>(r + 0x13C, -1));
+        }
+        if (g_dx.tierFromML) ScaleArray(r, g_dx.tierFromML, g_dx.tierFromML.isInt, 1.f / rar, false);
+        if (g_dx.tierWeight) {
+            Arr a{};
+            if (Read(r + g_dx.tierWeight.off, a) && a.num >= 2 && a.num <= 64 && LooksLikePtr(a.data)) {
+                bool isInt = g_dx.tierWeight.isInt;
+                float first = OrigNum(a.data, isInt), last = OrigNum(a.data + 4 * (a.num - 1), isInt);
+                bool commonFirst = first >= last;  // low tiers are the common ones
+                for (int i = 0; i < a.num; ++i) {
+                    float t = (float)i / (float)(a.num - 1);
+                    if (!commonFirst) t = 1.f - t;
+                    ScaleN(a.data + 4 * i, isInt, std::pow(rar, t));
+                }
+            }
+        }
+    }
 }
 
 void Apply(const Factors& f) {
@@ -947,19 +1025,22 @@ void Apply(const Factors& f) {
     // (sqrt) so it does not crowd out rare and red; direct rare/red chances of elites, named
     // monsters, bosses and guardians rise with the factor.
     g_weightRows = 0;
-    float magic = std::sqrt(f.lootRarity);
+    // Unique (red) weights start tiny (0.02 against ~10 for rare at high levels), so scaling them like
+    // rare changes nothing you can see: red items get the factor squared, rare the factor, magic its root.
+    const float rarC = Clampf(f.lootRarity, 1.f, 100.f), uniq = rarC * rarC;
+    float magic = std::sqrt(rarC);
     ForEachIn(loot + g_o.rarityWeights, g_o.rwSize, [&](uint8_t* e) {
         Scale(e + g_o.rwMagic, magic, false);
-        Scale(e + g_o.rwRare, f.lootRarity, false);
-        Scale(e + g_o.rwUnique, f.lootRarity, false);
+        Scale(e + g_o.rwRare, rarC, false);
+        Scale(e + g_o.rwUnique, uniq, false);
         ++g_weightRows;
     });
-    ScaleCurve(loot + g_o.eliteRareChance, f.lootRarity, true);
-    ScaleCurve(loot + g_o.bossRareChance, f.lootRarity, true);
-    ScaleCurve(loot + g_o.bossUniqueChance, f.lootRarity, true);
-    ScaleCurve(loot + g_o.guardianUniqueChance, f.lootRarity, true);
-    Scale(loot + g_o.eliteUniqueChance, f.lootRarity, true);
-    Scale(loot + g_o.namedUniqueChance, f.lootRarity, true);
+    ScaleCurve(loot + g_o.eliteRareChance, rarC, true);
+    ScaleCurve(loot + g_o.bossRareChance, rarC, true);
+    ScaleCurve(loot + g_o.bossUniqueChance, uniq, true);
+    ScaleCurve(loot + g_o.guardianUniqueChance, uniq, true);
+    Scale(loot + g_o.eliteUniqueChance, uniq, true);
+    Scale(loot + g_o.namedUniqueChance, uniq, true);
     // Experience penalty for out-levelling monsters: no loss per level and a floor of 100 %.
     {
         float* per = reinterpret_cast<float*>(sc + g_o.xpPenalty + g_o.perLevel);

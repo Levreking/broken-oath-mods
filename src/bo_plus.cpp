@@ -58,14 +58,14 @@ struct SettingDef {
 };
 SettingDef g_defs[] = {
     {L"XpMult", &g_cfg.xpMult, 1.f, 10.f, 1.f},
-    {L"GoldMult", &g_cfg.goldMult, 1.f, 10.f, 1.f},
+    {L"GoldMult", &g_cfg.goldMult, 1.f, 100.f, 1.f},
     {L"MoveMult", &g_cfg.moveMult, 1.f, 3.f, 1.f},
     {L"GemXpMult", &g_cfg.gemXp, 1.f, 10.f, 1.f},
     {L"MaterialsMult", &g_cfg.matsMult, 1.f, 10.f, 1.f},
     {L"GemsOffBar", &g_cfg.gemsOffBar, 0.f, 1.f, 0.f},
     {L"NoXpPenalty", &g_cfg.noXpPenalty, 0.f, 1.f, 0.f},
     {L"LootQuantity", &g_cfg.lootQty, 1.f, 5.f, 1.f},
-    {L"LootRarity", &g_cfg.lootRarity, 1.f, 5.f, 1.f},
+    {L"LootRarity", &g_cfg.lootRarity, 1.f, 100.f, 1.f},
     {L"DodgeCooldown", &g_cfg.dodgeCd, 0.25f, 1.f, 1.f},
     {L"FreeRespec", &g_cfg.freeRespec, 0.f, 1.f, 0.f},
     {L"NoSlowMotion", &g_cfg.noSlowMo, 0.f, 1.f, 0.f},
@@ -1001,13 +1001,13 @@ const Opt kOpts[] = {
     // Loot & Craft
     {1, "Drops", "Item drops", &g_cfg.lootQty, 1.f, 5.f, kMult, nullptr,
      "Loot and rule changes reach new drops; some apply from the next area."},
-    {1, nullptr, "Item rarity", &g_cfg.lootRarity, 1.f, 5.f, kMult, nullptr, "Magic, rare and red items."},
+    {1, nullptr, "Item rarity", &g_cfg.lootRarity, 1.f, 100.f, kMult, nullptr, "Magic, rare and red items; red items and higher rune tiers rise the most."},
     {1, nullptr, "Primal unique chance", &g_cfg.primal, 1.f, 10.f, kMult, nullptr, nullptr},
     {1, nullptr, "Pity timer delay", &g_cfg.pity, 0.25f, 1.f, kMult, nullptr,
      "Lower = the game's guaranteed good drop comes sooner after a dry spell."},
     {1, nullptr, "Gem drops", &g_cfg.gemDrops, 1.f, 5.f, kMult, nullptr, nullptr},
     {1, nullptr, "Rune, jewel & socket drops", &g_cfg.runeDrops, 1.f, 5.f, kMult, nullptr, nullptr},
-    {1, "Gold & crafting", "Gold", &g_cfg.goldMult, 1.f, 10.f, kMult, nullptr,
+    {1, "Gold & crafting", "Gold", &g_cfg.goldMult, 1.f, 100.f, kMult, nullptr,
      "Gold piles in ruptures are bigger; the game counts them itself, so its wallet check stays right."},
     {1, nullptr, "Crafting materials", &g_cfg.matsMult, 1.f, 10.f, kMult, nullptr, nullptr},
     {1, nullptr, "Unlimited Forge Potential", &g_cfg.forgePotential, 0, 1, kToggle, nullptr,
@@ -1411,7 +1411,7 @@ extern "C" __declspec(dllexport) int DmlInit(const DmlHost* host, DmlPlugin* plu
     if (!host->imguiVersion || strcmp(host->imguiVersion, IMGUI_VERSION) != 0) return 0;
     g_host = host;
     LogInit(g_self, L"BrokenOathPlus.log");
-    Log("Broken Oath Plus 0.7.1 starting (build %s %s), loader API %d", __DATE__, __TIME__, host->apiVersion);
+    Log("Broken Oath Plus 0.7.2 starting (build %s %s), loader API %d", __DATE__, __TIME__, host->apiVersion);
     LoadSettings();
     AddTurkish();
     ue::Init();  // the loader found the same structures already: normally instant
