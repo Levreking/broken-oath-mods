@@ -47,7 +47,7 @@ struct Settings {
     float noDeathless = 0.f, gemReq = 1.f, sigilDrops = 1.f, cooldown = 1.f, channelMove = 1.f;
     float gemsOffBar = 0.f, noXpPenalty = 0.f, freeRespec = 0.f, noSlowMo = 0.f;  // toggles (0/1)
     // v0.7
-    float rivenstone = 1.f, spinArea = 0.f, dragonPoints = 0.f, atlasPoints = 0.f, rivenAmount = 1.f;
+    float rivenstone = 1.f, spinArea = 0.f, dragonPoints = 0.f, atlasPoints = 0.f, rivenAmount = 1.f, coreEmber = 1.f;
 } g_cfg;
 std::atomic<bool> g_dirty{false};  // set by the panel thread, saved by the game thread
 
@@ -61,7 +61,8 @@ SettingDef g_defs[] = {
     {L"GoldMult", &g_cfg.goldMult, 1.f, 100.f, 1.f},
     {L"MoveMult", &g_cfg.moveMult, 1.f, 3.f, 1.f},
     {L"GemXpMult", &g_cfg.gemXp, 1.f, 10.f, 1.f},
-    {L"MaterialsMult", &g_cfg.matsMult, 1.f, 10.f, 1.f},
+    {L"MaterialsMult", &g_cfg.matsMult, 1.f, 100.f, 1.f},
+    {L"CoreEmberMult", &g_cfg.coreEmber, 1.f, 100.f, 1.f},
     {L"GemsOffBar", &g_cfg.gemsOffBar, 0.f, 1.f, 0.f},
     {L"NoXpPenalty", &g_cfg.noXpPenalty, 0.f, 1.f, 0.f},
     {L"LootQuantity", &g_cfg.lootQty, 1.f, 5.f, 1.f},
@@ -80,7 +81,7 @@ SettingDef g_defs[] = {
     {L"KeepSigils", &g_cfg.keepSigils, 0.f, 1.f, 0.f},
     {L"NoDeathXpLoss", &g_cfg.noDeathXp, 0.f, 1.f, 0.f},
     {L"UnlimitedForgePotential", &g_cfg.forgePotential, 0.f, 1.f, 0.f},
-    {L"EndgameCurrencies", &g_cfg.currencies, 1.f, 5.f, 1.f},
+    {L"EndgameCurrencies", &g_cfg.currencies, 1.f, 100.f, 1.f},
     {L"RuneDrops", &g_cfg.runeDrops, 1.f, 5.f, 1.f},
     {L"RuneCraftCost", &g_cfg.runeCost, 0.f, 1.f, 1.f},
     {L"LifeRegenPct", &g_cfg.lifeRegen, 0.f, 5.f, 0.f},
@@ -316,6 +317,7 @@ struct MapTopup {
     // a key with its own multiplier instead of the map's (e.g. "rivenstone" in the materials)
     const char* specialKey = nullptr;
     double specialMult = 1.0;
+    double emberMult = 0.0;  // materials only: keys with both "core" and "ember" in the name
 
     explicit MapTopup(const char* w) : what(w) {}
 
@@ -379,6 +381,12 @@ struct MapTopup {
                 double now = ReadNum(va, m.valType);
                 auto it = m.last.find(key);
                 double mult = (m.specialKey && key == m.specialKey) ? m.specialMult : c->mult;
+                if (m.emberMult > 1.0001) {
+                    std::string lk = key;
+                    for (char& ch : lk)
+                        if (ch >= 'A' && ch <= 'Z') ch = (char)(ch + 32);
+                    if (lk.find("core") != std::string::npos && lk.find("ember") != std::string::npos) mult = m.emberMult;
+                }
                 double before = it != m.last.end() ? it->second : (m.primed && m.newFromZero ? 0.0 : now);
                 if (now > before && mult > 1.0001) {
                     double& cr = m.carry[key];
@@ -744,6 +752,29 @@ void Tick() {
                 g_mats.newFromZero = true;
                 g_mats.specialKey = "rivenstone";
                 g_mats.specialMult = g_cfg.rivenAmount;
+                g_mats.emberMult = g_cfg.coreEmber;
+                static bool keysLogged = false;
+                if (!keysLogged) {  // the wallet's material names, once, so a setting can target one of them
+                    struct C {
+                        MapTopup* m;
+                        std::string* line;
+                    };
+                    std::string line;
+                    C c{&g_mats, &line};
+                    int n = ue::ForEachSparseElement(
+                        (uint8_t*)stash + g_mats.off, g_mats.stride,
+                        [](uint8_t* e, void* u) {
+                            C* c = static_cast<C*>(u);
+                            char b[96];
+                            snprintf(b, sizeof(b), " %s=%g", c->m->Key(e).c_str(), ReadNum(e + c->m->valOff, c->m->valType));
+                            if (c->line->size() < 3000) *c->line += b;
+                        },
+                        &c);
+                    if (n > 0) {
+                        keysLogged = true;
+                        Log("materials: %d keys:%s", n, line.c_str());
+                    }
+                }
                 g_mats.Tick((uint8_t*)stash, leagueId, g_cfg.matsMult);
                 TickAtlas((uint8_t*)stash);
             }
@@ -1009,7 +1040,9 @@ const Opt kOpts[] = {
     {1, nullptr, "Rune, jewel & socket drops", &g_cfg.runeDrops, 1.f, 5.f, kMult, nullptr, nullptr},
     {1, "Gold & crafting", "Gold", &g_cfg.goldMult, 1.f, 100.f, kMult, nullptr,
      "Gold piles in ruptures are bigger; the game counts them itself, so its wallet check stays right."},
-    {1, nullptr, "Crafting materials", &g_cfg.matsMult, 1.f, 10.f, kMult, nullptr, nullptr},
+    {1, nullptr, "Crafting materials", &g_cfg.matsMult, 1.f, 100.f, kMult, nullptr, nullptr},
+    {1, nullptr, "Core ember", &g_cfg.coreEmber, 1.f, 100.f, kMult, nullptr,
+     "Materials with both core and ember in their name. Above x1 it replaces the crafting materials multiplier for them."},
     {1, nullptr, "Unlimited Forge Potential", &g_cfg.forgePotential, 0, 1, kToggle, nullptr,
      "Items in your bag, gear and stash keep their full Forge Potential. Stays on the items after you switch it off."},
     {1, nullptr, "Rune crafting gold cost", &g_cfg.runeCost, 0.f, 1.f, kMult, nullptr, "Fuse, unbind and carve. At least 1 gold."},
@@ -1048,7 +1081,7 @@ const Opt kOpts[] = {
     {4, nullptr, "Essence orb pickup radius", &g_cfg.orbMagnet, 1.f, 4.f, kMult, nullptr, nullptr},
     {4, nullptr, "Sigil drops", &g_cfg.sigilDrops, 1.f, 5.f, kMult, nullptr, nullptr},
     {4, nullptr, "Sigils don't shatter when you die", &g_cfg.keepSigils, 0, 1, kToggle, nullptr, nullptr},
-    {4, nullptr, "Endgame currencies", &g_cfg.currencies, 1.f, 5.f, kMult, nullptr,
+    {4, nullptr, "Endgame currencies", &g_cfg.currencies, 1.f, 100.f, kMult, nullptr,
      "Core and Robo sigils, Pinnacle fragments, red shards and the sigil pouch."},
     {4, nullptr, "Rivenstone chance", &g_cfg.rivenstone, 1.f, 1000.f, kMult, nullptr,
      "Guardians drop Rivenstones from Rupture Level 120: about 1 in 5000 there, 1 in 1000 at 200. Sigil slots and red shards add to it. x1000 = every Guardian from Rupture Level 120 drops one."},
@@ -1411,7 +1444,7 @@ extern "C" __declspec(dllexport) int DmlInit(const DmlHost* host, DmlPlugin* plu
     if (!host->imguiVersion || strcmp(host->imguiVersion, IMGUI_VERSION) != 0) return 0;
     g_host = host;
     LogInit(g_self, L"BrokenOathPlus.log");
-    Log("Broken Oath Plus 0.7.2 starting (build %s %s), loader API %d", __DATE__, __TIME__, host->apiVersion);
+    Log("Broken Oath Plus 0.7.3 starting (build %s %s), loader API %d", __DATE__, __TIME__, host->apiVersion);
     LoadSettings();
     AddTurkish();
     ue::Init();  // the loader found the same structures already: normally instant
