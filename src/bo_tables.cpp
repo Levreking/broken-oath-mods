@@ -135,8 +135,37 @@ struct Extra {
     Field aOpens, aFirst, aBand, aFastSec, aFast, aDeathless;
     // BOSkillDef
     Field kId, kMana, kCd, kCdLate, kMinCd, kChanCost, kChanMove;
+    std::vector<Field> kArea;           // every radius float in BOSkillDef (and the structs inside it)
+    std::vector<std::string> kAreaName;
     int skillSize = 0;
 } g_x;
+
+// Radius-like floats of a skill: Radius, HitRadius, BlastRadius, RadiusMin ... (not lights, glows, outlines)
+bool IsAreaName(const std::string& n) {
+    if (n == "RadiusMin") return true;
+    if (n.size() < 6 || n.compare(n.size() - 6, 6, "Radius") != 0) return false;
+    for (const char* bad : {"Light", "Glow", "Outline", "Mist", "Retarget", "NoMark", "Fit", "Capsule", "Aggro", "Arena", "AO", "Cursor", "Corpse"})
+        if (n.find(bad) != std::string::npos) return false;
+    return true;
+}
+void CollectArea(void* strct, int base, int depth, std::vector<Field>& out, std::vector<std::string>& names, const std::string& prefix) {
+    if (!strct || depth > 3) return;
+    std::vector<void*> props;
+    ue::ForEachProperty(strct, [](void* field, void* user) { static_cast<std::vector<void*>*>(user)->push_back(field); }, &props);
+    for (void* fp : props) {
+        ue::PropInfo pi = ue::DescribeProperty(fp);
+        std::string n = ue::FieldName(fp);
+        if (pi.offset < 0) continue;
+        if (pi.type == "FloatProperty" && IsAreaName(n)) {
+            Field f;
+            f.off = base + pi.offset;
+            out.push_back(f);
+            names.push_back(prefix + n);
+        } else if (pi.type == "StructProperty") {
+            if (void* inner = ue::PropertyStruct(fp)) CollectArea(inner, base + pi.offset, depth + 1, out, names, prefix + n + ".");
+        }
+    }
+}
 
 void ResolveExtra() {
     if (g_x.ok) return;
@@ -211,6 +240,8 @@ void ResolveExtra() {
             x.kCdLate = Path(sk, "CooldownLate"), x.kMinCd = Path(sk, "MinCooldown");
             x.kChanCost = Path(sk, "Channel.CostPerSec"), x.kChanMove = Path(sk, "Channel.MoveMult");
             x.skillSize = ue::StructSize(sk);
+            CollectArea(sk, 0, 0, x.kArea, x.kAreaName, "");
+            Log("tables: %zu skill radius fields", x.kArea.size());
         }
     }
     x.ok = true;
@@ -567,6 +598,19 @@ bool LooksLikeId(uint8_t* fstr) {
     return buf[s.num - 1] == 0;
 }
 
+std::string FStringAscii(uint8_t* fstr) {
+    struct {
+        const wchar_t* data;
+        int32_t num, max;
+    } s{};
+    if (!Read(fstr, s) || !LooksLikePtr(s.data) || s.num < 2 || s.num > 64) return std::string("?");
+    wchar_t buf[65] = {};
+    if (!SafeRead(s.data, buf, sizeof(wchar_t) * s.num)) return std::string("?");
+    std::string out;
+    for (int i = 0; i < s.num - 1; ++i) out.push_back(buf[i] < 128 ? (char)buf[i] : '?');
+    return out;
+}
+
 // TArray<BOSkillDef> in BOGameDataSubsystem (hero skills: punch, slash, ...): the array whose
 // element size is BOSkillDef's and whose first entries have skill ids and sane cooldowns
 void LocateSkills() {
@@ -685,6 +729,31 @@ void ApplyV6(const Factors& f) {
     LocateSkills();
     if (g_at.skills) {
         float cdm = Clampf(f.cooldown, 0.25f, 1.f), mm = Clampf(f.manaCost, 0.25f, 1.f), cm = Clampf(f.channelMove, 1.f, 1.75f);
+        float area = Clampf(f.skillArea, 1.f, 20.f);
+        static bool areaProbed = false;
+        if (!areaProbed) {  // once: skill ids, and the radius values of spin-like skills
+            areaProbed = true;
+            std::string line;
+            int n = 0;
+            ForEachIn(g_at.skills, g_x.skillSize, [&](uint8_t* e) {
+                std::string id = FStringAscii(e + g_x.kId.off);
+                std::string lo = id;
+                for (char& ch : lo)
+                    if (ch >= 'A' && ch <= 'Z') ch = (char)(ch + 32);
+                line += " " + id;
+                if (++n % 16 == 0) Log("skills:%s", line.c_str()), line.clear();
+                if (lo.find("cyc") != std::string::npos || lo.find("spin") != std::string::npos || lo.find("whirl") != std::string::npos ||
+                    lo.find("twister") != std::string::npos || lo.find("tornado") != std::string::npos) {
+                    std::string vals;
+                    for (size_t i = 0; i < g_x.kArea.size(); ++i) {
+                        float v = OrigNum(e + g_x.kArea[i].off, false);
+                        if (v != 0.f) vals += " " + g_x.kAreaName[i] + "=" + std::to_string(v);
+                    }
+                    Log("skills: radius fields of %s:%s", id.c_str(), vals.c_str());
+                }
+            });
+            if (!line.empty()) Log("skills:%s", line.c_str());
+        }
         ForEachIn(g_at.skills, g_x.skillSize, [&](uint8_t* e) {
             float minCd = g_x.kMinCd ? OrigNum(e + g_x.kMinCd.off, false) : 0.f;
             float floor = minCd > 0.25f ? minCd : 0.25f;
@@ -693,6 +762,7 @@ void ApplyV6(const Factors& f) {
                 float o = OrigNum(e + fl->off, false), want = o * cdm;
                 SetNum(e + fl->off, false, want < floor ? (o < floor ? o : floor) : want);
             }
+            for (const Field& fl : g_x.kArea) ScaleField(e, fl, area);
             ScaleField(e, g_x.kMana, mm);
             ScaleField(e, g_x.kChanCost, mm);
             if (g_x.kChanMove) {

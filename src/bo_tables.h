@@ -49,6 +49,7 @@ struct Factors {
     float sigilDrops = 1.f;   // sigil drop chances x factor
     float cooldown = 1.f;     // skill cooldowns x factor (0.25 - 1)
     float channelMove = 1.f;  // move speed while channelling x factor (never above full speed)
+    float skillArea = 1.f;    // every skill's radius (area of effect) x factor
 };
 
 // Applies the factors (on = true) or restores every original value (on = false).

@@ -47,7 +47,7 @@ struct Settings {
     float noDeathless = 0.f, gemReq = 1.f, sigilDrops = 1.f, cooldown = 1.f, channelMove = 1.f;
     float gemsOffBar = 0.f, noXpPenalty = 0.f, freeRespec = 0.f, noSlowMo = 0.f;  // toggles (0/1)
     // v0.7
-    float rivenstone = 1.f, spinArea = 0.f, dragonPoints = 0.f, atlasPoints = 0.f, rivenAmount = 1.f, coreEmber = 1.f;
+    float rivenstone = 1.f, spinArea = 0.f, dragonPoints = 0.f, atlasPoints = 0.f, rivenAmount = 1.f, coreEmber = 1.f, skillArea = 1.f;
 } g_cfg;
 std::atomic<bool> g_dirty{false};  // set by the panel thread, saved by the game thread
 
@@ -103,6 +103,7 @@ SettingDef g_defs[] = {
     {L"GemRequirements", &g_cfg.gemReq, 0.f, 1.f, 1.f},
     {L"SigilDrops", &g_cfg.sigilDrops, 1.f, 5.f, 1.f},
     {L"SkillCooldowns", &g_cfg.cooldown, 0.25f, 1.f, 1.f},
+    {L"SkillArea", &g_cfg.skillArea, 1.f, 20.f, 1.f},
     {L"ChannelMoveSpeed", &g_cfg.channelMove, 1.f, 1.75f, 1.f},
     {L"RivenstoneChance", &g_cfg.rivenstone, 1.f, 1000.f, 1.f},
     {L"UncappedSpinArea", &g_cfg.spinArea, 0.f, 1.f, 0.f},
@@ -797,7 +798,7 @@ void Tick() {
     tf.manaCost = g_cfg.manaCost, tf.manaOnHit = g_cfg.manaOnHit, tf.primal = g_cfg.primal, tf.pity = g_cfg.pity;
     tf.shake = g_cfg.shake, tf.hitStop = g_cfg.hitStop, tf.enrage = g_cfg.enrage, tf.noEnrage = g_cfg.noEnrage > 0.5f;
     tf.windUp = g_cfg.windUp, tf.noDeathless = g_cfg.noDeathless > 0.5f, tf.gemReq = g_cfg.gemReq;
-    tf.sigilDrops = g_cfg.sigilDrops, tf.cooldown = g_cfg.cooldown, tf.channelMove = g_cfg.channelMove;
+    tf.sigilDrops = g_cfg.sigilDrops, tf.cooldown = g_cfg.cooldown, tf.channelMove = g_cfg.channelMove, tf.skillArea = g_cfg.skillArea;
     tf.density = g_cfg.density, tf.monLife = g_cfg.monLife, tf.monDamage = g_cfg.monDamage;
     tf.orbMagnet = g_cfg.orbMagnet, tf.gemDrops = g_cfg.gemDrops, tf.wagonPrice = g_cfg.wagonPrice;
     tf.keepSigils = g_cfg.keepSigils > 0.5f;
@@ -914,6 +915,8 @@ void AddTurkish() {
     A("Mana on hit (basic attacks)", "Vuruşta mana (temel saldırılar)");
     A("Skill mana cost", "Yetenek mana maliyeti");
     A("Skill cooldowns", "Yetenek bekleme süreleri");
+    A("Skill area of effect", "Yetenek etki alanı (area of effect)");
+    A("Every skill's radius x factor (Cyclone, slams, nova, ground effects, minions, totems). Hit area and effect grow together.", "Her yeteneğin yarıçapı x çarpan (Cyclone, vuruşlar, nova, yer etkileri, minion ve totemler). Vuruş alanı ve efekt birlikte büyür.");
     A("Never under a skill's own minimum or 0.25 s. May need a skill swap or new area.", "Yeteneğin kendi alt sınırının ya da 0,25 sn'nin altına inmez. Yeteneği değiştirmek veya yeni bölge gerekebilir.");
     A("Move speed while channelling", "Kanal yeteneklerinde yürüme hızı");
     A("Energy shield recharge", "Enerji kalkanı (ES) dolumu");
@@ -1053,6 +1056,8 @@ const Opt kOpts[] = {
      "Lower = shorter cooldown (never under 0.5 s). x0.50 halves the wait."},
     {2, nullptr, "Skill cooldowns", &g_cfg.cooldown, 0.25f, 1.f, kMult, nullptr,
      "Never under a skill's own minimum or 0.25 s. May need a skill swap or new area."},
+    {2, nullptr, "Skill area of effect", &g_cfg.skillArea, 1.f, 20.f, kMult, nullptr,
+     "Every skill's radius x factor (Cyclone, slams, nova, ground effects, minions, totems). Hit area and effect grow together."},
     {2, nullptr, "Uncapped spin skill area (Cyclone)", &g_cfg.spinArea, 0, 1, kToggle, nullptr,
      "The game draws spin skills at most x2 their size, however much area of effect you have. On: the effect grows with your full area of effect."},
     {2, "Mana", "Skill mana cost", &g_cfg.manaCost, 0.25f, 1.f, kMult, nullptr, nullptr},
@@ -1444,7 +1449,7 @@ extern "C" __declspec(dllexport) int DmlInit(const DmlHost* host, DmlPlugin* plu
     if (!host->imguiVersion || strcmp(host->imguiVersion, IMGUI_VERSION) != 0) return 0;
     g_host = host;
     LogInit(g_self, L"BrokenOathPlus.log");
-    Log("Broken Oath Plus 0.7.3 starting (build %s %s), loader API %d", __DATE__, __TIME__, host->apiVersion);
+    Log("Broken Oath Plus 0.7.4 starting (build %s %s), loader API %d", __DATE__, __TIME__, host->apiVersion);
     LoadSettings();
     AddTurkish();
     ue::Init();  // the loader found the same structures already: normally instant
