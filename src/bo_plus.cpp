@@ -48,6 +48,8 @@ struct Settings {
     float gemsOffBar = 0.f, noXpPenalty = 0.f, freeRespec = 0.f, noSlowMo = 0.f;  // toggles (0/1)
     // v0.7
     float rivenstone = 1.f, spinArea = 0.f, dragonPoints = 0.f, atlasPoints = 0.f, rivenAmount = 1.f, coreEmber = 1.f, skillArea = 1.f;
+    // v0.7.5
+    float castSpeed = 1.f;
 } g_cfg;
 std::atomic<bool> g_dirty{false};  // set by the panel thread, saved by the game thread
 
@@ -60,6 +62,7 @@ SettingDef g_defs[] = {
     {L"XpMult", &g_cfg.xpMult, 1.f, 10.f, 1.f},
     {L"GoldMult", &g_cfg.goldMult, 1.f, 100.f, 1.f},
     {L"MoveMult", &g_cfg.moveMult, 1.f, 3.f, 1.f},
+    {L"CastSpeed", &g_cfg.castSpeed, 1.f, 50.f, 1.f},
     {L"GemXpMult", &g_cfg.gemXp, 1.f, 10.f, 1.f},
     {L"MaterialsMult", &g_cfg.matsMult, 1.f, 100.f, 1.f},
     {L"CoreEmberMult", &g_cfg.coreEmber, 1.f, 100.f, 1.f},
@@ -204,6 +207,8 @@ struct Snapshot {
     int refreshes = 0;
     long long forgeRefilled = 0, currAdded = 0;
     float walk = 0, walkGame = 0, arm = 0, armGame = 0;
+    bool castHave = false;
+    float castCur = 0, castGame = 0;
     std::string tables;
 } g_snap;
 std::mutex g_snapMutex;
@@ -677,6 +682,96 @@ void TickCamera(void* pawn, bool on) {
 }
 
 // ---------------------------------------------------------------------------
+// Cast speed: multiplies BOAttributeSet.CastSpeed (BaseValue and CurrentValue) by the
+// slider factor (1x - 50x), combined with any other mod's multiply factor via ClaimAttribute.
+// Remembers the game's own values, reads back after SetAttribute to avoid compounding on
+// clamps/recomputes, and restores the original values when switched off.
+// ---------------------------------------------------------------------------
+struct CastSpeedTracker {
+    bool managing = false;
+    float origBase = 0.f, origCur = 0.f;
+    float appliedBase = 0.f, appliedCur = 0.f;
+    float lastMult = 1.f;
+    bool have = false;
+    float displayCur = 0.f, displayGame = 0.f;
+    int logs = 0;
+
+    void Reset() {
+        managing = false;
+        have = false;
+        origBase = origCur = appliedBase = appliedCur = 0.f;
+        lastMult = 1.f;
+    }
+
+    void Tick(bool on, bool offline) {
+        if (!offline) {
+            Reset();
+            return;
+        }
+        float base = 0.f, cur = 0.f;
+        if (!g_host->GetAttribute("CastSpeed", &base, &cur) || !std::isfinite(base) || !std::isfinite(cur)) {
+            have = false;
+            return;
+        }
+        float ext = g_host->GetAttributeFactor ? g_host->GetAttributeFactor("CastSpeed") : 1.f;
+        if (!std::isfinite(ext) || ext <= 0.f) ext = 1.f;
+        float mult = std::clamp(g_cfg.castSpeed, 1.f, 50.f) * ext;
+
+        bool stillOurs = managing && std::fabs(base - appliedBase) <= 1e-3f && std::fabs(cur - appliedCur) <= 1e-3f;
+        if (!stillOurs) {
+            origBase = base;
+            origCur = cur;
+        }
+
+        if (on && std::fabs(mult - 1.f) > 1e-4f) {
+            float wantBase = origBase * mult;
+            float wantCur = origCur * mult;
+            if (!std::isfinite(wantBase) || !std::isfinite(wantCur)) return;
+            bool needWrite = !stillOurs || std::fabs(mult - lastMult) > 1e-4f;
+            if (needWrite && (std::fabs(base - wantBase) > 1e-4f || std::fabs(cur - wantCur) > 1e-4f)) {
+                g_host->SetAttribute("CastSpeed", wantBase, wantCur);
+                float afterBase = wantBase, afterCur = wantCur;
+                g_host->GetAttribute("CastSpeed", &afterBase, &afterCur);
+                appliedBase = afterBase;
+                appliedCur = afterCur;
+                lastMult = mult;
+                managing = true;
+                if (logs < 10) {
+                    ++logs;
+                    if (std::fabs(afterBase - wantBase) > 1e-3f || std::fabs(afterCur - wantCur) > 1e-3f)
+                        Log("cast speed: x%.2f base %.3f->%.3f (got %.3f), cur %.3f->%.3f (got %.3f)",
+                            mult, origBase, wantBase, afterBase, origCur, wantCur, afterCur);
+                    else
+                        Log("cast speed: x%.2f base %.3f->%.3f, cur %.3f->%.3f",
+                            mult, origBase, wantBase, origCur, wantCur);
+                }
+                displayCur = afterCur;
+            } else {
+                managing = true;
+                appliedBase = base;
+                appliedCur = cur;
+                lastMult = mult;
+                displayCur = cur;
+            }
+            displayGame = origCur;
+        } else {
+            if (managing && stillOurs) {
+                g_host->SetAttribute("CastSpeed", origBase, origCur);
+                displayCur = origCur;
+                displayGame = origCur;
+                Log("cast speed: restored base %.3f, cur %.3f", origBase, origCur);
+            } else {
+                displayCur = cur;
+                displayGame = cur;
+            }
+            managing = false;
+            lastMult = 1.f;
+        }
+        have = true;
+    }
+} g_cast;
+
+// ---------------------------------------------------------------------------
 // Game-thread tick
 // ---------------------------------------------------------------------------
 std::string HeroName(uint8_t* rec) {
@@ -787,6 +882,7 @@ void Tick() {
         snap.hero = HeroName(rec);
     }
     TickMove(pawn, on);
+    g_cast.Tick(on, offline);
     tables::Factors tf;
     tf.gemXp = g_cfg.gemXp, tf.gemsOffBar = g_cfg.gemsOffBar > 0.5f, tf.noXpPenalty = g_cfg.noXpPenalty > 0.5f;
     tf.lootQty = g_cfg.lootQty, tf.lootRarity = g_cfg.lootRarity, tf.dodgeCd = g_cfg.dodgeCd;
@@ -823,6 +919,9 @@ void Tick() {
     }
     snap.walkGame = g_move.game;
     snap.armGame = g_cam.game;
+    snap.castHave = g_cast.have;
+    snap.castCur = g_cast.displayCur;
+    snap.castGame = g_cast.displayGame;
     std::lock_guard<std::mutex> lock(g_snapMutex);
     g_snap = snap;
 }
@@ -969,6 +1068,10 @@ void AddTurkish() {
     A("Refreshes refunded: %d (%lld gold)", "Geri verilen yenileme: %d (%lld altın)");
     A("Loot and rule changes reach new drops; some apply from the next area.",
       "Ganimet ve kural değişiklikleri yeni düşen eşyalara etki eder; bazıları bir sonraki bölgede başlar.");
+    A("Cast speed", "Büyü yapma hızı (Cast speed)");
+    A("Multiplies your hero's current CastSpeed attribute (x1 to x50).",
+      "Kahramanının mevcut CastSpeed değerini çarpar (x1 ile x50 arası).");
+    A("Cast speed %.2f (game %.2f)", "Büyü hızı %.2f (oyunun değeri %.2f)");
 }
 
 void EnsureImGui() {
@@ -1052,6 +1155,8 @@ const Opt kOpts[] = {
     // Hero
     {2, "Movement & cooldowns", "Movement speed", &g_cfg.moveMult, 1.f, 3.f, kMult, nullptr, nullptr},
     {2, nullptr, "Move speed while channelling", &g_cfg.channelMove, 1.f, 1.75f, kMult, nullptr, nullptr},
+    {2, nullptr, "Cast speed", &g_cfg.castSpeed, 1.f, 50.f, kMult, nullptr,
+     "Multiplies your hero's current CastSpeed attribute (x1 to x50)."},
     {2, nullptr, "Dodge cooldown", &g_cfg.dodgeCd, 0.25f, 1.f, kMult, nullptr,
      "Lower = shorter cooldown (never under 0.5 s). x0.50 halves the wait."},
     {2, nullptr, "Skill cooldowns", &g_cfg.cooldown, 0.25f, 1.f, kMult, nullptr,
@@ -1160,6 +1265,7 @@ void LiveStat(const Opt& o, const Snapshot& s) {
     else if (o.v == &g_cfg.forgePotential && s.forgeRefilled > 0) t = F("Forge Potential given back: %lld", s.forgeRefilled);
     else if (o.v == &g_cfg.currencies && s.currAdded > 0) t = F("Currencies added by the mod: %lld", s.currAdded);
     else if (o.v == &g_cfg.moveMult && s.walk > 0) t = F("Walk speed %.0f (game %.0f)", s.walk, s.walkGame);
+    else if (o.v == &g_cfg.castSpeed && s.castHave) t = F("Cast speed %.2f (game %.2f)", s.castCur, s.castGame);
     if (t.empty()) return;
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(0);
@@ -1307,6 +1413,7 @@ void DrawMain() {
 // ---------------------------------------------------------------------------
 void OnEnable() {
     g_enabled = true;
+    if (g_host && g_host->ClaimAttribute) g_host->ClaimAttribute("CastSpeed");
     Log("enabled");
 }
 
@@ -1431,6 +1538,7 @@ int OnCommand(const char* line, char* out, int outSize) {
         if (ks == "dragon") k = L"DragonlingPoints";
         if (ks == "atlas") k = L"AtlasPoints";
         if (ks == "rivenamount") k = L"RivenstoneAmount";
+        if (ks == "cast" || ks == "castspeed") k = L"CastSpeed";
         for (auto& d : g_defs)
             if (k && wcscmp(d.key, k) == 0) {
                 *d.value = std::clamp(v, d.lo, d.hi);
@@ -1449,7 +1557,7 @@ extern "C" __declspec(dllexport) int DmlInit(const DmlHost* host, DmlPlugin* plu
     if (!host->imguiVersion || strcmp(host->imguiVersion, IMGUI_VERSION) != 0) return 0;
     g_host = host;
     LogInit(g_self, L"BrokenOathPlus.log");
-    Log("Broken Oath Plus 0.7.4 starting (build %s %s), loader API %d", __DATE__, __TIME__, host->apiVersion);
+    Log("Broken Oath Plus 0.7.5 starting (build %s %s), loader API %d", __DATE__, __TIME__, host->apiVersion);
     LoadSettings();
     AddTurkish();
     ue::Init();  // the loader found the same structures already: normally instant
