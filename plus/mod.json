@@ -4,7 +4,7 @@
   "schema": 1,
   "id": "brokenoath-plus",
   "name": "Broken Oath Plus",
-  "version": "0.7.8",
+  "version": "0.7.9",
   "author": "Broken Oath Mod Loader",
   "description": {
     "en": "For offline heroes (solo or offline co-op), 54 options: experience, gold, gem experience, crafting materials, Core ember, endgame currencies, Rivenstone chance and amount, Dragonling and Atlas points, unlimited Forge Potential, skill area of effect, uncapped spin skill area, movement speed, cast speed (1x-50x), item drops and rarity, gem/rune/primal/sigil drops, rupture progress and density, monster life/damage, regeneration, mana cost, skill cooldowns, resistances, dodge, screen shake, hit-stop, boss enrage and wind-up, 1-gold Settler Wagon refresh and prices, and more. Does nothing for online heroes and never changes the game's files; every value goes back when it is off.",

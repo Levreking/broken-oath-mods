@@ -679,7 +679,36 @@ struct Scaled {
     }
 } g_move, g_cam;
 
+// Probe: where does the game keep the hero's crit chance? Logs every float of the pawn, its
+// Combat component and its attribute set that equals CritChance (or CritChance / 100).
+void ProbeCrit(void* pawn) {
+    static void* last = nullptr;
+    if (!pawn || pawn == last || !g_host || !g_host->GetAttribute) return;
+    float base = 0, cur = 0;
+    if (!g_host->GetAttribute("CritChance", &base, &cur) || !std::isfinite(cur) || cur <= 0.f) return;
+    last = pawn;
+    Log("crit probe: CritChance attribute base %.3f cur %.3f", base, cur);
+    struct Reg { const char* name; uint8_t* p; int n; } regs[] = {
+        {"pawn", (uint8_t*)pawn, 0x2188},
+        {"combat", (uint8_t*)ObjProp(pawn, "Combat"), 0x308},
+        {"attrs", (uint8_t*)ObjProp(pawn, "Attributes"), 0x150},
+    };
+    for (const Reg& r : regs) {
+        if (!r.p) continue;
+        int hits = 0;
+        for (int o = 0; o + 4 <= r.n && hits < 40; o += 4) {
+            float v = 0;
+            if (!Read(r.p + o, v) || !std::isfinite(v)) continue;
+            if (std::fabs(v - cur) < 0.02f || std::fabs(v - cur / 100.f) < 0.0002f) {
+                Log("crit probe: %s +0x%X = %.4f", r.name, o, v);
+                ++hits;
+            }
+        }
+    }
+}
+
 void TickMove(void* pawn, bool on) {
+    ProbeCrit(pawn);
     void* move = ObjProp(pawn, "CharacterMovement");
     float* walk = FloatProp(move, "MaxWalkSpeed");
     float base = 0, cur = 0;
@@ -1580,7 +1609,7 @@ extern "C" __declspec(dllexport) int DmlInit(const DmlHost* host, DmlPlugin* plu
     if (!host->imguiVersion || strcmp(host->imguiVersion, IMGUI_VERSION) != 0) return 0;
     g_host = host;
     LogInit(g_self, L"BrokenOathPlus.log");
-    Log("Broken Oath Plus 0.7.8 starting (build %s %s), loader API %d", __DATE__, __TIME__, host->apiVersion);
+    Log("Broken Oath Plus 0.7.9 starting (build %s %s), loader API %d", __DATE__, __TIME__, host->apiVersion);
     LoadSettings();
     AddTurkish();
     ue::Init();  // the loader found the same structures already: normally instant
