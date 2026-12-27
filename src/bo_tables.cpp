@@ -123,7 +123,7 @@ struct Extra {
     std::vector<Field> wItems;
     Field sBand, sGuardian, sPerSlot, sRare, sStrongbox, sShatter;
     // v0.6 - BOScalingDef
-    Field manaRegen, lifeRegen, esDelay, esPct, leech, resCap, resHard, resPerAct, resMax, resPerStep;
+    Field critBase, spellCrit, manaRegen, lifeRegen, esDelay, esPct, leech, resCap, resHard, resPerAct, resMax, resPerStep;
     Field manaCostAt, primal[5], dryPity, notablePity, enrFrom, enrRift, enrGate, enrPin, wuMl1, wuMl80, wuFloor;
     Field ladderDeathless, reqBase, reqPerLevel, reqOffClass, reqOffMove;
     // BOFeelDef
@@ -136,6 +136,7 @@ struct Extra {
     // BOSkillDef
     Field kId, kMana, kCd, kCdLate, kMinCd, kChanCost, kChanMove;
     std::vector<Field> kArea;           // every radius float in BOSkillDef (and the structs inside it)
+    Field kCast, kAct, kMirInt, kMirHop, kStrInt, kDashSpd, kChanTick;  // skill speed
     std::vector<std::string> kAreaName;
     int skillSize = 0;
 } g_x;
@@ -202,6 +203,8 @@ void ResolveExtra() {
         x.manaRegen = Path(sc, "Hero.ManaRegenPct"), x.lifeRegen = Path(sc, "Hero.LifeRegenPct");
         x.esDelay = Path(sc, "Hero.EsRechargeDelay"), x.esPct = Path(sc, "Hero.EsRechargePct");
         x.leech = Path(sc, "Hero.LeechRatePct");
+        x.critBase = Path(sc, "Hero.CritBase"), x.spellCrit = Path(sc, "Hero.SpellCritBase");
+        Log("tables: crit fields base %d spell %d", x.critBase.off, x.spellCrit.off);
         x.resCap = Path(sc, "Hero.ResistCap"), x.resHard = Path(sc, "Hero.ResistHardCap");
         x.resPerAct = Path(sc, "Hero.ResistPenaltyPerAct"), x.resMax = Path(sc, "Hero.ResistPenaltyMax");
         x.resPerStep = Path(sc, "Rift.ResistPenaltyPerStep");
@@ -240,6 +243,9 @@ void ResolveExtra() {
             x.kCdLate = Path(sk, "CooldownLate"), x.kMinCd = Path(sk, "MinCooldown");
             x.kChanCost = Path(sk, "Channel.CostPerSec"), x.kChanMove = Path(sk, "Channel.MoveMult");
             x.skillSize = ue::StructSize(sk);
+            x.kCast = Path(sk, "CastTime"), x.kAct = Path(sk, "ActionSpeed"), x.kMirInt = Path(sk, "Mirage.Interval");
+            x.kMirHop = Path(sk, "Mirage.HopTime"), x.kStrInt = Path(sk, "Strikes.Interval"), x.kDashSpd = Path(sk, "Dash.Speed");
+            x.kChanTick = Path(sk, "Channel.Tick");
             CollectArea(sk, 0, 0, x.kArea, x.kAreaName, "");
             Log("tables: %zu skill radius fields", x.kArea.size());
         }
@@ -668,6 +674,8 @@ void ApplyV6(const Factors& f) {
     uint8_t* sc = g_at.scaling;
     // regeneration, energy shield, leech
     ScaleField(sc, g_x.manaRegen, f.manaRegen);
+    ScaleField(sc, g_x.critBase, Clampf(f.critChance, 1.f, 20.f));
+    ScaleField(sc, g_x.spellCrit, Clampf(f.critChance, 1.f, 20.f));
     if (g_x.lifeRegen) SetNum(sc + g_x.lifeRegen.off, g_x.lifeRegen.isInt, OrigNum(sc + g_x.lifeRegen.off, false) + Clampf(f.lifeRegen, 0.f, 5.f));
     ScaleField(sc, g_x.esPct, f.esRecharge);
     if (g_x.esDelay) {
@@ -729,7 +737,7 @@ void ApplyV6(const Factors& f) {
     LocateSkills();
     if (g_at.skills) {
         float cdm = Clampf(f.cooldown, 0.25f, 1.f), mm = Clampf(f.manaCost, 0.25f, 1.f), cm = Clampf(f.channelMove, 1.f, 1.75f);
-        float area = Clampf(f.skillArea, 1.f, 20.f);
+        float area = Clampf(f.skillArea, 1.f, 20.f), spd = Clampf(f.skillSpeed, 1.f, 10.f);
         static bool areaProbed = false;
         if (!areaProbed) {  // once: skill ids, and the radius values of spin-like skills
             areaProbed = true;
@@ -742,6 +750,15 @@ void ApplyV6(const Factors& f) {
                     if (ch >= 'A' && ch <= 'Z') ch = (char)(ch + 32);
                 line += " " + id;
                 if (++n % 16 == 0) Log("skills:%s", line.c_str()), line.clear();
+                if (lo.find("thousand") != std::string::npos || lo.find("cut") != std::string::npos || lo.find("flick") != std::string::npos ||
+                    lo.find("mirage") != std::string::npos || lo.find("strike") != std::string::npos || lo.find("chain") != std::string::npos ||
+                    lo.find("cyc") != std::string::npos) {
+                    char b[400];
+                    auto v = [&](const Field& fl) { return fl ? OrigNum(e + fl.off, false) : -1.f; };
+                    snprintf(b, sizeof(b), "cast %g action %g mirageInt %g mirageHop %g strikeInt %g dashSpd %g chanTick %g", v(g_x.kCast),
+                             v(g_x.kAct), v(g_x.kMirInt), v(g_x.kMirHop), v(g_x.kStrInt), v(g_x.kDashSpd), v(g_x.kChanTick));
+                    Log("skills: speed fields of %s: %s", id.c_str(), b);
+                }
                 if (lo.find("cyc") != std::string::npos || lo.find("spin") != std::string::npos || lo.find("whirl") != std::string::npos ||
                     lo.find("twister") != std::string::npos || lo.find("tornado") != std::string::npos) {
                     std::string vals;
@@ -763,6 +780,14 @@ void ApplyV6(const Factors& f) {
                 SetNum(e + fl->off, false, want < floor ? (o < floor ? o : floor) : want);
             }
             for (const Field& fl : g_x.kArea) ScaleField(e, fl, area);
+            // skill speed: shorter cast time, hop and strike intervals and channel ticks, faster animation and dash
+            ScaleField(e, g_x.kCast, 1.f / spd);
+            ScaleField(e, g_x.kAct, spd);
+            ScaleField(e, g_x.kMirInt, 1.f / spd);
+            ScaleField(e, g_x.kMirHop, 1.f / spd);
+            ScaleField(e, g_x.kStrInt, 1.f / spd);
+            ScaleField(e, g_x.kDashSpd, spd);
+            ScaleField(e, g_x.kChanTick, 1.f / spd);
             ScaleField(e, g_x.kMana, mm);
             ScaleField(e, g_x.kChanCost, mm);
             if (g_x.kChanMove) {

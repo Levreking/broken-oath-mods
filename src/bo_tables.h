@@ -49,7 +49,9 @@ struct Factors {
     float sigilDrops = 1.f;   // sigil drop chances x factor
     float cooldown = 1.f;     // skill cooldowns x factor (0.25 - 1)
     float channelMove = 1.f;  // move speed while channelling x factor (never above full speed)
+    float critChance = 1.f;   // hero base crit chance (attack and spell) x factor
     float skillArea = 1.f;    // every skill's radius (area of effect) x factor
+    float skillSpeed = 1.f;   // skill speed: cast time / hop and strike intervals / channel ticks / animation speed
 };
 
 // Applies the factors (on = true) or restores every original value (on = false).
