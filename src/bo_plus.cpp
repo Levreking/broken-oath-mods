@@ -540,7 +540,7 @@ void TickForge(uint8_t* rec, void* stash) {
 // (DragonlingKept112 keeps what a hero earned before 2.0). Raising that floor gives the
 // Dragonling at least that many points; it is saved with the hero like any other progress.
 // ---------------------------------------------------------------------------
-int g_keptOff = -2;  // -2 not resolved, -1 missing
+int g_keptOff = -2, g_ptsOff = -2;  // -2 not resolved, -1 missing
 int g_dragonLogged = -1;
 
 void TickDragonling(uint8_t* rec) {
@@ -551,6 +551,19 @@ void TickDragonling(uint8_t* rec) {
         auto pi = rs ? ue::FindProperty(rs, "DragonlingKept112") : ue::PropInfo{};
         g_keptOff = (pi && pi.type == "IntProperty") ? pi.offset : -1;
         Log("dragonling: %s", g_keptOff >= 0 ? "points floor found" : "DragonlingKept112 not found");
+    }
+    if (g_ptsOff == -2) {  // since the 1.21 update the record also keeps the points itself
+        void* rs = ue::FindObject("BOCharacterRecord", ue::FindClass("ScriptStruct"));
+        auto pi = rs ? ue::FindProperty(rs, "DragonlingPoints") : ue::PropInfo{};
+        g_ptsOff = (pi && pi.type == "IntProperty") ? pi.offset : -1;
+        Log("dragonling: DragonlingPoints %s (+0x%X), floor +0x%X", g_ptsOff >= 0 ? "found" : "missing", g_ptsOff, g_keptOff);
+    }
+    if (g_ptsOff >= 0) {
+        int32_t pc = 0;
+        if (Read(rec + g_ptsOff, pc) && pc >= 0 && pc < want) {
+            int32_t v = want;
+            if (SafeWrite(rec + g_ptsOff, &v, sizeof(v))) Log("dragonling: DragonlingPoints %d -> %d", pc, want);
+        }
     }
     if (g_keptOff < 0) return;
     int32_t cur = 0;
@@ -1567,7 +1580,7 @@ extern "C" __declspec(dllexport) int DmlInit(const DmlHost* host, DmlPlugin* plu
     if (!host->imguiVersion || strcmp(host->imguiVersion, IMGUI_VERSION) != 0) return 0;
     g_host = host;
     LogInit(g_self, L"BrokenOathPlus.log");
-    Log("Broken Oath Plus 0.7.6 starting (build %s %s), loader API %d", __DATE__, __TIME__, host->apiVersion);
+    Log("Broken Oath Plus 0.7.7 starting (build %s %s), loader API %d", __DATE__, __TIME__, host->apiVersion);
     LoadSettings();
     AddTurkish();
     ue::Init();  // the loader found the same structures already: normally instant

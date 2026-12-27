@@ -123,7 +123,7 @@ struct Extra {
     std::vector<Field> wItems;
     Field sBand, sGuardian, sPerSlot, sRare, sStrongbox, sShatter;
     // v0.6 - BOScalingDef
-    Field critBase, spellCrit, manaRegen, lifeRegen, esDelay, esPct, leech, resCap, resHard, resPerAct, resMax, resPerStep;
+    Field actMax, actMin, critBase, spellCrit, manaRegen, lifeRegen, esDelay, esPct, leech, resCap, resHard, resPerAct, resMax, resPerStep;
     Field manaCostAt, primal[5], dryPity, notablePity, enrFrom, enrRift, enrGate, enrPin, wuMl1, wuMl80, wuFloor;
     Field ladderDeathless, reqBase, reqPerLevel, reqOffClass, reqOffMove;
     // BOFeelDef
@@ -203,6 +203,7 @@ void ResolveExtra() {
         x.manaRegen = Path(sc, "Hero.ManaRegenPct"), x.lifeRegen = Path(sc, "Hero.LifeRegenPct");
         x.esDelay = Path(sc, "Hero.EsRechargeDelay"), x.esPct = Path(sc, "Hero.EsRechargePct");
         x.leech = Path(sc, "Hero.LeechRatePct");
+        x.actMax = Path(sc, "Hero.ActionRateMax"), x.actMin = Path(sc, "Hero.ActionRateMin");
         x.critBase = Path(sc, "Hero.CritBase"), x.spellCrit = Path(sc, "Hero.SpellCritBase");
         Log("tables: crit fields base %d spell %d", x.critBase.off, x.spellCrit.off);
         x.resCap = Path(sc, "Hero.ResistCap"), x.resHard = Path(sc, "Hero.ResistHardCap");
@@ -674,6 +675,14 @@ void ApplyV6(const Factors& f) {
     uint8_t* sc = g_at.scaling;
     // regeneration, energy shield, leech
     ScaleField(sc, g_x.manaRegen, f.manaRegen);
+    {   // the game caps every action rate (attack, cast) at ActionRateMax: lift the cap with Skill speed
+        static bool rateLogged = false;
+        if (!rateLogged && g_x.actMax) {
+            rateLogged = true;
+            Log("speed: Hero.ActionRateMin %.3f, ActionRateMax %.3f", (double)OrigF(reinterpret_cast<float*>(sc + g_x.actMin.off)), (double)OrigF(reinterpret_cast<float*>(sc + g_x.actMax.off)));
+        }
+        ScaleField(sc, g_x.actMax, Clampf(f.skillSpeed, 1.f, 10.f));
+    }
     ScaleField(sc, g_x.critBase, Clampf(f.critChance, 1.f, 20.f));
     ScaleField(sc, g_x.spellCrit, Clampf(f.critChance, 1.f, 20.f));
     if (g_x.lifeRegen) SetNum(sc + g_x.lifeRegen.off, g_x.lifeRegen.isInt, OrigNum(sc + g_x.lifeRegen.off, false) + Clampf(f.lifeRegen, 0.f, 5.f));
