@@ -1580,7 +1580,7 @@ extern "C" __declspec(dllexport) int DmlInit(const DmlHost* host, DmlPlugin* plu
     if (!host->imguiVersion || strcmp(host->imguiVersion, IMGUI_VERSION) != 0) return 0;
     g_host = host;
     LogInit(g_self, L"BrokenOathPlus.log");
-    Log("Broken Oath Plus 0.7.7 starting (build %s %s), loader API %d", __DATE__, __TIME__, host->apiVersion);
+    Log("Broken Oath Plus 0.7.8 starting (build %s %s), loader API %d", __DATE__, __TIME__, host->apiVersion);
     LoadSettings();
     AddTurkish();
     ue::Init();  // the loader found the same structures already: normally instant

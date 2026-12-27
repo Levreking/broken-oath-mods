@@ -123,6 +123,8 @@ struct Extra {
     std::vector<Field> wItems;
     Field sBand, sGuardian, sPerSlot, sRare, sStrongbox, sShatter;
     // v0.6 - BOScalingDef
+    Field bAps, bCrit, wAps, wCrit;
+    int bSize = 0, wSize = 0;
     Field actMax, actMin, critBase, spellCrit, manaRegen, lifeRegen, esDelay, esPct, leech, resCap, resHard, resPerAct, resMax, resPerStep;
     Field manaCostAt, primal[5], dryPity, notablePity, enrFrom, enrRift, enrGate, enrPin, wuMl1, wuMl80, wuFloor;
     Field ladderDeathless, reqBase, reqPerLevel, reqOffClass, reqOffMove;
@@ -203,6 +205,14 @@ void ResolveExtra() {
         x.manaRegen = Path(sc, "Hero.ManaRegenPct"), x.lifeRegen = Path(sc, "Hero.LifeRegenPct");
         x.esDelay = Path(sc, "Hero.EsRechargeDelay"), x.esPct = Path(sc, "Hero.EsRechargePct");
         x.leech = Path(sc, "Hero.LeechRatePct");
+        {   // item bases and weapon types: per-weapon attacks per second and crit chance
+            void* ib = S("BOItemBaseDef");
+            void* wd = S("BOWeaponDef");
+            if (ib) x.bAps = Path(ib, "AttacksPerSecond"), x.bCrit = Path(ib, "Crit"), x.bSize = ue::StructSize(ib);
+            if (wd) x.wAps = Path(wd, "AttacksPerSecond"), x.wCrit = Path(wd, "Crit"), x.wSize = ue::StructSize(wd);
+            Log("tables: weapon fields - bases aps %d crit %d size 0x%X, weapons aps %d crit %d size 0x%X", x.bAps.off, x.bCrit.off,
+                x.bSize, x.wAps.off, x.wCrit.off, x.wSize);
+        }
         x.actMax = Path(sc, "Hero.ActionRateMax"), x.actMin = Path(sc, "Hero.ActionRateMin");
         x.critBase = Path(sc, "Hero.CritBase"), x.spellCrit = Path(sc, "Hero.SpellCritBase");
         Log("tables: crit fields base %d spell %d", x.critBase.off, x.spellCrit.off);
@@ -670,7 +680,62 @@ void LocateAtlas() {
     Log("tables: riven atlas rules not found");
 }
 
+// Weapon item bases (BOItemBaseDef) and weapon types (BOWeaponDef): the arrays are found by
+// scanning BOItemDatabase and BOGameDataSubsystem for a TArray whose first elements look right.
+struct WArr { uint8_t* arr = nullptr; int num = 0; int idx = -2; };
+WArr g_baseArr, g_weapArr;
+
+uint8_t* ScanWeaponArray(void* owner, int elemSize, const Field& aps, const Field& crit, bool isBase, int* num) {
+    if (!owner || elemSize <= 0 || !aps || !crit) return nullptr;
+    uint8_t* b = static_cast<uint8_t*>(owner);
+    int size = ue::StructSize(ue::ClassOf(owner));
+    for (int o = 0x30; o + 16 <= size; o += 8) {
+        Arr a{};
+        if (!Read(b + o, a) || a.num < 10 || a.num > 5000 || a.max < a.num || !LooksLikePtr(a.data)) continue;
+        bool ok = true;
+        for (int i = 0; i < 3 && ok; ++i) {
+            uint8_t* e = a.data + (size_t)i * elemSize;
+            float ap = -1, cr = -1;
+            ok = Read(e + aps.off, ap) && Read(e + crit.off, cr) && ap >= 0.f && ap < 6.f && cr >= 0.f && cr < 30.f;
+            if (ok && isBase) {
+                int32_t lv = -1, w = -1, h = -1;
+                ok = Read(e + 0x38, lv) && Read(e + 0x48, w) && Read(e + 0x4C, h) && lv >= 0 && lv < 300 && w >= 1 && w <= 4 && h >= 1 && h <= 6;
+            }
+        }
+        if (ok) {
+            *num = a.num;
+            Log("tables: %s array (%d entries) at +0x%X", isBase ? "item base" : "weapon", a.num, o);
+            return b + o;
+        }
+    }
+    return nullptr;
+}
+
+// Weapon attacks per second x speed and weapon crit chance x factor (skill speed / crit chance)
+void ApplyWeapons(const Factors& f) {
+    float spd = Clampf(f.skillSpeed, 1.f, 10.f), cr = Clampf(f.critChance, 1.f, 20.f);
+    if (g_at.itemDb && g_baseArr.idx != g_at.itemDbIdx) {
+        g_baseArr.idx = g_at.itemDbIdx;
+        g_baseArr.arr = ScanWeaponArray(g_at.itemDb, g_x.bSize, g_x.bAps, g_x.bCrit, true, &g_baseArr.num);
+        if (!g_baseArr.arr) Log("tables: item base array not found");
+    }
+    if (g_at.gameData && g_weapArr.idx != g_at.gameDataIdx) {
+        g_weapArr.idx = g_at.gameDataIdx;
+        g_weapArr.arr = ScanWeaponArray(g_at.gameData, g_x.wSize, g_x.wAps, g_x.wCrit, false, &g_weapArr.num);
+        if (!g_weapArr.arr) Log("tables: weapon array not found");
+    }
+    if (g_baseArr.arr) ForEachIn(g_baseArr.arr, g_x.bSize, [&](uint8_t* e) {
+        ScaleField(e, g_x.bAps, spd);
+        ScaleField(e, g_x.bCrit, cr);
+    });
+    if (g_weapArr.arr) ForEachIn(g_weapArr.arr, g_x.wSize, [&](uint8_t* e) {
+        ScaleField(e, g_x.wAps, spd);
+        ScaleField(e, g_x.wCrit, cr);
+    });
+}
+
 void ApplyV6(const Factors& f) {
+    ApplyWeapons(f);
     LocateAtlas();
     uint8_t* sc = g_at.scaling;
     // regeneration, energy shield, leech
